@@ -7,6 +7,7 @@ import { Footer } from "./components/Footer.jsx";
 import { Register } from "./pages/Register.jsx";
 import { AdminLogin } from "./pages/AdminLogin.jsx";
 import { AdminDashboard } from "./pages/AdminDashboard.jsx";
+import { RegistrantDetail } from "./pages/RegistrantDetail.jsx";
 import { ProtectedRoute } from "./components/ProtectedRoute.jsx";
 
 // Public registration layout with flier space and footer link
@@ -38,6 +39,14 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <AdminDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/registrants/:id"
+            element={
+              <ProtectedRoute>
+                <RegistrantDetail />
               </ProtectedRoute>
             }
           />
