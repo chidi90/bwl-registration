@@ -1,20 +1,13 @@
-// Quiet page footer with church name and subtle Registrar Access link
-export function Footer() {
-  // Prevent page jump while Registrar Access is still a placeholder
-  function handlePlaceholderClick(event) {
-    event.preventDefault();
-  }
+// Quiet page footer with church name and client-side link to Registrar Access
+import { Link } from "react-router-dom";
 
+export function Footer() {
   return (
     <footer className="site-footer">
       <span>&copy; 2027 Jesus Our Possession Intl</span>
-      <a
-        href="#registrar"
-        className="registrar-link"
-        onClick={handlePlaceholderClick}
-      >
+      <Link to="/admin/login" className="registrar-link">
         Registrar Access
-      </a>
+      </Link>
     </footer>
   );
 }

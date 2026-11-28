@@ -1,9 +1,32 @@
+// Frontend API helpers for public registration and authenticated admin requests
+import { supabase } from "./supabase.js";
+
 // Read the backend base URL from Vite's environment variables and strip any trailing slash
 const rawApiUrl = import.meta.env.VITE_API_URL || "http://localhost:5000";
 const API_BASE_URL = rawApiUrl.replace(/\/+$/, "");
 
 // Maximum time (in milliseconds) to wait before cancelling a slow network request
 const REQUEST_TIMEOUT_MS = 15000;
+
+// Session storage key used to pass a friendly expiry notice to the login page
+export const LOGIN_NOTICE_KEY = "bwl_login_notice";
+
+// Sign out and redirect to /admin/login with a friendly session-expired message
+async function handleExpiredSession() {
+  try {
+    sessionStorage.setItem(
+      LOGIN_NOTICE_KEY,
+      "Your session has expired. Please log in again."
+    );
+    await supabase.auth.signOut();
+  } catch {
+    // Ignore storage or signOut errors during forced logout
+  }
+
+  if (window.location.pathname !== "/admin/login") {
+    window.location.assign("/admin/login");
+  }
+}
 
 // Reusable JSON fetch helper with a 15-second timeout and friendly error translation
 export async function requestJson(path, options = {}) {
@@ -33,6 +56,15 @@ export async function requestJson(path, options = {}) {
 
     const response = await fetch(`${API_BASE_URL}${path}`, fetchOptions);
 
+    // If an admin request receives 401 from the server, force sign-out and redirect to login
+    if (options.isAdmin && response.status === 401) {
+      await handleExpiredSession();
+      return {
+        ok: false,
+        message: "Your session has expired. Please log in again."
+      };
+    }
+
     // Safely parse JSON response; fall back if the server returned non-JSON text
     let payload = null;
     try {
@@ -44,7 +76,7 @@ export async function requestJson(path, options = {}) {
       };
     }
 
-    // Handle HTTP error replies (400, 409, 429, 500) using the server's friendly message
+    // Handle HTTP error replies (400, 403, 409, 429, 500) using the server's friendly message
     if (!response.ok || !payload || payload.ok === false) {
       const errorResult = {
         ok: false,
@@ -112,4 +144,28 @@ export async function registerPerson(formData) {
     ok: true,
     meeting_code: result.data.meeting_code
   };
+}
+
+// Send an authenticated admin request with the current Supabase Bearer JWT token
+export async function adminFetch(path, options = {}) {
+  const { data, error } = await supabase.auth.getSession();
+  const accessToken = data && data.session ? data.session.access_token : null;
+
+  // If no valid local session exists, sign out cleanly and redirect to login
+  if (error || !accessToken) {
+    await handleExpiredSession();
+    return {
+      ok: false,
+      message: "Your session has expired. Please log in again."
+    };
+  }
+
+  return requestJson(path, {
+    ...options,
+    isAdmin: true,
+    headers: {
+      ...(options.headers || {}),
+      Authorization: `Bearer ${accessToken}`
+    }
+  });
 }

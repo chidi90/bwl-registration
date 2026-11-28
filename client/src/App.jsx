@@ -1,9 +1,26 @@
-// Top-level page layout assembling background, header, flier, form card, and footer
+// Top-level application routes sharing the blue glassmorphism shell
+import { Routes, Route, Navigate } from "react-router-dom";
 import { Background } from "./components/Background.jsx";
 import { Header } from "./components/Header.jsx";
 import { FlierSpace } from "./components/FlierSpace.jsx";
-import { Register } from "./pages/Register.jsx";
 import { Footer } from "./components/Footer.jsx";
+import { Register } from "./pages/Register.jsx";
+import { AdminLogin } from "./pages/AdminLogin.jsx";
+import { AdminDashboard } from "./pages/AdminDashboard.jsx";
+import { ProtectedRoute } from "./components/ProtectedRoute.jsx";
+
+// Public registration layout with flier space and footer link
+function PublicRegistrationPage() {
+  return (
+    <>
+      <FlierSpace />
+      <main className="glass form-card">
+        <Register />
+      </main>
+      <Footer />
+    </>
+  );
+}
 
 export default function App() {
   return (
@@ -12,13 +29,20 @@ export default function App() {
 
       <div className="page-shell">
         <Header />
-        <FlierSpace />
 
-        <main className="glass form-card">
-          <Register />
-        </main>
-
-        <Footer />
+        <Routes>
+          <Route path="/" element={<PublicRegistrationPage />} />
+          <Route path="/admin/login" element={<AdminLogin />} />
+          <Route
+            path="/admin"
+            element={
+              <ProtectedRoute>
+                <AdminDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
       </div>
     </>
   );

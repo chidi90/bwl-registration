@@ -439,3 +439,91 @@ body {
   font-weight: 600;
   font-size: 0.95rem;
 }
+
+/* Compact centered glass card for admin login and dashboard views */
+.admin-card {
+  max-width: 460px;
+  margin: 0 auto;
+  padding: 24px 20px;
+}
+
+.admin-card-wide {
+  padding: 24px 20px;
+}
+
+.admin-title {
+  margin: 0 0 6px;
+  font-size: 1.4rem;
+  font-weight: 800;
+  color: var(--blue-deep);
+}
+
+.admin-subtitle {
+  margin: 0 0 18px;
+  font-size: 0.94rem;
+  color: var(--text-muted);
+}
+
+.admin-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Secondary outline button for Log out and navigation actions */
+.btn-secondary {
+  min-height: 44px;
+  padding: 10px 18px;
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--blue-deep);
+  background: rgba(255, 255, 255, 0.88);
+  border: 1.5px solid var(--blue-bright);
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.btn-secondary:hover {
+  background: var(--blue-pale);
+}
+
+.btn-secondary:focus-visible {
+  outline: 3px solid rgba(29, 111, 232, 0.35);
+  outline-offset: 2px;
+}
+
+.back-link-row {
+  margin-top: 18px;
+  text-align: center;
+}
+
+.back-link {
+  color: var(--blue-bright);
+  font-size: 0.94rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.back-link:hover,
+.back-link:focus-visible {
+  text-decoration: underline;
+}
+
+.admin-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.status-pill {
+  display: inline-block;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--blue-pale);
+  color: var(--blue-deep);
+  font-weight: 600;
+  font-size: 0.95rem;
+}
