@@ -1,106 +1,58 @@
-// Frontend API helpers for public registration and authenticated admin requests
+// API client helpers for public registration and authenticated admin endpoints
 import { supabase } from "./supabase.js";
 
-// Read the backend base URL from Vite's environment variables and strip any trailing slash
-const rawApiUrl = import.meta.env.VITE_API_URL || "http://localhost:5000";
-const API_BASE_URL = rawApiUrl.replace(/\/+$/, "");
+export const LOGIN_NOTICE_KEY = "bwl_admin_login_notice";
 
-// Maximum time (in milliseconds) to wait before cancelling a slow network request
-const REQUEST_TIMEOUT_MS = 15000;
+const API_BASE_URL = (
+  import.meta.env.VITE_API_URL || "http://localhost:5000"
+).replace(/\/+$/, "");
 
-// Session storage key used to pass a friendly expiry notice to the login page
-export const LOGIN_NOTICE_KEY = "bwl_login_notice";
+const REQUEST_TIMEOUT_MS = 20000;
 
-// Sign out and redirect to /admin/login with a friendly session-expired message
-async function handleExpiredSession() {
-  try {
-    sessionStorage.setItem(
-      LOGIN_NOTICE_KEY,
-      "Your session has expired. Please log in again."
-    );
-    await supabase.auth.signOut();
-  } catch {
-    // Ignore storage or signOut errors during forced logout
-  }
-
-  if (window.location.pathname !== "/admin/login") {
-    window.location.assign("/admin/login");
-  }
-}
-
-// Reusable JSON fetch helper with a 15-second timeout and friendly error translation
-export async function requestJson(path, options = {}) {
+// Submit a public registration to POST /api/register
+export async function registerPerson(formData) {
   const controller = new AbortController();
-
-  // Trigger abort if the server does not respond within 15 seconds
-  function handleTimeout() {
+  const timeoutId = setTimeout(function abortPublicRequest() {
     controller.abort();
-  }
-
-  const timeoutId = setTimeout(handleTimeout, REQUEST_TIMEOUT_MS);
+  }, REQUEST_TIMEOUT_MS);
 
   try {
-    const fetchOptions = {
-      method: options.method || "GET",
+    const response = await fetch(`${API_BASE_URL}/api/register`, {
+      method: "POST",
       headers: {
-        "Content-Type": "application/json",
-        ...(options.headers || {})
+        "Content-Type": "application/json"
       },
+      body: JSON.stringify(formData),
       signal: controller.signal
-    };
+    });
 
-    // Attach JSON-encoded body only when provided
-    if (options.body !== undefined) {
-      fetchOptions.body = JSON.stringify(options.body);
-    }
+    clearTimeout(timeoutId);
 
-    const response = await fetch(`${API_BASE_URL}${path}`, fetchOptions);
+    const data = await response.json().catch(function ignoreJsonError() {
+      return {};
+    });
 
-    // If an admin request receives 401 from the server, force sign-out and redirect to login
-    if (options.isAdmin && response.status === 401) {
-      await handleExpiredSession();
-      return {
-        ok: false,
-        message: "Your session has expired. Please log in again."
-      };
-    }
-
-    // Safely parse JSON response; fall back if the server returned non-JSON text
-    let payload = null;
-    try {
-      payload = await response.json();
-    } catch {
-      return {
-        ok: false,
-        message: "Something went wrong. Please try again."
-      };
-    }
-
-    // Handle HTTP error replies (400, 403, 409, 429, 500) using the server's friendly message
-    if (!response.ok || !payload || payload.ok === false) {
-      const errorResult = {
+    if (!response.ok || !data.ok) {
+      const failure = {
         ok: false,
         message:
-          payload && typeof payload.message === "string"
-            ? payload.message
-            : "Something went wrong. Please try again."
+          data.message ||
+          data.error ||
+          "Something went wrong. Please try again."
       };
-
-      // Pass along the specific form field name if the server identified one
-      if (payload && typeof payload.field === "string") {
-        errorResult.field = payload.field;
+      if (data.field) {
+        failure.field = data.field;
       }
-
-      return errorResult;
+      return failure;
     }
 
-    // Return successful parsed response data
     return {
       ok: true,
-      data: payload
+      meeting_code: data.meeting_code
     };
   } catch (err) {
-    // Distinguish a 15-second timeout from an unreachable server or offline device
+    clearTimeout(timeoutId);
+
     if (err && err.name === "AbortError") {
       return {
         ok: false,
@@ -111,18 +63,140 @@ export async function requestJson(path, options = {}) {
 
     return {
       ok: false,
-      message:
-        "We could not reach the server. Please check your internet connection and try again."
+      message: "Something went wrong. Please try again."
     };
-  } finally {
-    // Always clear the timer once the request finishes or fails
-    clearTimeout(timeoutId);
   }
 }
 
-// Submit a new registrant to POST /api/register and return a guaranteed safe result shape
-export async function registerPerson(formData) {
-  const result = await requestJson("/api/register", {
+// Authenticated fetch wrapper attaching the active Supabase admin access token
+export async function adminFetch(path, options = {}) {
+  const { data: sessionData, error: sessionError } =
+    await supabase.auth.getSession();
+
+  const token =
+    sessionData && sessionData.session ? sessionData.session.access_token : "";
+
+  if (sessionError || !token) {
+    return {
+      ok: false,
+      status: 401,
+      message: "Please log in to continue."
+    };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(function abortAdminRequest() {
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    ...(options.headers || {})
+  };
+
+  let body = options.body;
+  if (body && typeof body === "object" && !(body instanceof FormData)) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(body);
+  }
+
+  try {
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      method: options.method || "GET",
+      headers,
+      body,
+      signal: controller.signal
+    });
+
+    clearTimeout(timeoutId);
+
+    const data = await response.json().catch(function ignoreJsonError() {
+      return {};
+    });
+
+    if (!response.ok || !data.ok) {
+      return {
+        ok: false,
+        status: response.status,
+        message:
+          data.message ||
+          data.error ||
+          "Something went wrong. Please try again.",
+        field: data.field || null
+      };
+    }
+
+    return {
+      ok: true,
+      status: response.status,
+      data
+    };
+  } catch (err) {
+    clearTimeout(timeoutId);
+
+    if (err && err.name === "AbortError") {
+      return {
+        ok: false,
+        status: 408,
+        message:
+          "The request is taking too long. Please check your connection and try again."
+      };
+    }
+
+    return {
+      ok: false,
+      status: 0,
+      message: "Something went wrong. Please try again."
+    };
+  }
+}
+
+// Update an existing registrant via PATCH /api/admin/registrants/:id
+export async function updateRegistrant(id, formData) {
+  const result = await adminFetch(`/api/admin/registrants/${id}`, {
+    method: "PATCH",
+    body: formData
+  });
+
+  if (!result.ok) {
+    const failure = {
+      ok: false,
+      message: result.message
+    };
+    if (result.field) {
+      failure.field = result.field;
+    }
+    return failure;
+  }
+
+  return {
+    ok: true,
+    registrant: result.data.registrant
+  };
+}
+
+// Permanently delete a registrant via DELETE /api/admin/registrants/:id
+export async function deleteRegistrant(id) {
+  const result = await adminFetch(`/api/admin/registrants/${id}`, {
+    method: "DELETE"
+  });
+
+  if (!result.ok) {
+    return {
+      ok: false,
+      message: result.message
+    };
+  }
+
+  return {
+    ok: true,
+    message: result.data.message || "Registrant deleted."
+  };
+}
+
+// Register a new attendee from the admin portal via POST /api/admin/registrants
+export async function createRegistrantAsAdmin(formData) {
+  const result = await adminFetch("/api/admin/registrants", {
     method: "POST",
     body: formData
   });
@@ -132,11 +206,9 @@ export async function registerPerson(formData) {
       ok: false,
       message: result.message
     };
-
     if (result.field) {
       failure.field = result.field;
     }
-
     return failure;
   }
 
@@ -144,28 +216,4 @@ export async function registerPerson(formData) {
     ok: true,
     meeting_code: result.data.meeting_code
   };
-}
-
-// Send an authenticated admin request with the current Supabase Bearer JWT token
-export async function adminFetch(path, options = {}) {
-  const { data, error } = await supabase.auth.getSession();
-  const accessToken = data && data.session ? data.session.access_token : null;
-
-  // If no valid local session exists, sign out cleanly and redirect to login
-  if (error || !accessToken) {
-    await handleExpiredSession();
-    return {
-      ok: false,
-      message: "Your session has expired. Please log in again."
-    };
-  }
-
-  return requestJson(path, {
-    ...options,
-    isAdmin: true,
-    headers: {
-      ...(options.headers || {}),
-      Authorization: `Bearer ${accessToken}`
-    }
-  });
 }

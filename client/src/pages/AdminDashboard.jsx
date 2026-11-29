@@ -1,6 +1,6 @@
 // Protected admin portal displaying searchable, filterable, paginated registrants
 import { useState, useEffect } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useLocation, useSearchParams } from "react-router-dom";
 import { supabase } from "../lib/supabase.js";
 import { adminFetch } from "../lib/api.js";
 import { useDebounce } from "../lib/useDebounce.js";
@@ -8,15 +8,21 @@ import { useDebounce } from "../lib/useDebounce.js";
 const VALID_SORTS = ["surname_asc", "surname_desc", "code_asc", "newest"];
 const VALID_GENDERS = ["Male", "Female"];
 
+// Helper for filtering non-empty name parts without inline arrow functions
+function isNonEmptyPart(part) {
+  return Boolean(part && part.trim());
+}
+
 // Format title + surname + first name + other names cleanly
 function formatFullName(person) {
   return [person.title, person.surname, person.first_name, person.other_names]
-    .filter((part) => Boolean(part && part.trim()))
+    .filter(isNonEmptyPart)
     .join(" ");
 }
 
 export function AdminDashboard() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
 
   // Read sanitized filter and pagination values from the URL query string
@@ -35,6 +41,14 @@ export function AdminDashboard() {
   const [searchInput, setSearchInput] = useState(urlSearch);
   const debouncedSearch = useDebounce(searchInput, 400);
 
+  // Flash message passed after deleting a registrant
+  const [flashMessage, setFlashMessage] = useState(function getInitialFlash() {
+    if (location.state && typeof location.state.flashMessage === "string") {
+      return location.state.flashMessage;
+    }
+    return "";
+  });
+
   // Admin profile state
   const [adminEmail, setAdminEmail] = useState("");
   const [authError, setAuthError] = useState("");
@@ -46,6 +60,19 @@ export function AdminDashboard() {
   const [isLoadingList, setIsLoadingList] = useState(true);
   const [listError, setListError] = useState("");
   const [reloadCount, setReloadCount] = useState(0);
+
+  // Clear router location state once read so refreshing does not replay the flash banner
+  useEffect(
+    function clearLocationFlashState() {
+      if (location.state && location.state.flashMessage) {
+        navigate(`${location.pathname}${location.search}`, {
+          replace: true,
+          state: null
+        });
+      }
+    },
+    [location, navigate]
+  );
 
   // Verify admin identity on mount
   useEffect(function loadAdminIdentity() {
@@ -109,7 +136,6 @@ export function AdminDashboard() {
           `/api/admin/registrants?${query.toString()}`
         );
 
-        // Ignore this response if a newer filter or page request started while waiting
         if (!isCurrent) {
           return;
         }
@@ -184,12 +210,15 @@ export function AdminDashboard() {
     setReloadCount(reloadCount + 1);
   }
 
+  function handleDismissFlash() {
+    setFlashMessage("");
+  }
+
   async function handleLogout() {
     await supabase.auth.signOut();
     navigate("/admin/login", { replace: true });
   }
 
-  // Calculate display range ("Showing 1-20 of 30")
   const startItem = total === 0 ? 0 : (page - 1) * pageSize + 1;
   const endItem = Math.min(page * pageSize, total);
   const hasPrevPage = page > 1;
@@ -202,18 +231,48 @@ export function AdminDashboard() {
         <div>
           <h2 className="admin-title">Registrar Portal</h2>
           {adminEmail && (
-            <p className="admin-subtitle">Logged in as {adminEmail}</p>
+            <p className="admin-subtitle" style={{ marginBottom: 0 }}>
+              Logged in as {adminEmail}
+            </p>
           )}
         </div>
 
-        <button
-          type="button"
-          className="btn-secondary"
-          onClick={handleLogout}
-        >
-          Log out
-        </button>
+        <div className="action-button-group">
+          <Link
+            to="/admin/register"
+            className="btn-primary btn-small"
+            style={{
+              width: "auto",
+              textDecoration: "none",
+              display: "inline-flex",
+              alignItems: "center"
+            }}
+          >
+            + Register someone
+          </Link>
+
+          <button
+            type="button"
+            className="btn-secondary btn-small"
+            onClick={handleLogout}
+          >
+            Log out
+          </button>
+        </div>
       </div>
+
+      {flashMessage && (
+        <div className="flash-banner" role="status">
+          <span>{flashMessage}</span>
+          <button
+            type="button"
+            className="btn-secondary btn-small"
+            onClick={handleDismissFlash}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {authError && (
         <div className="server-error-box" role="alert">

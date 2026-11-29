@@ -1,0 +1,28 @@
+// Blank starting values shared across public registration, admin registration, and edit mode
+export const INITIAL_FORM_DATA = {
+  title: "",
+  surname: "",
+  first_name: "",
+  other_names: "",
+  gender: "",
+  age_range: "",
+  marital_status: "",
+  occupation: "",
+  address: "",
+  city_town: "",
+  lga: "",
+  state: "",
+  country: "",
+  mobile_number: "",
+  other_phone: "",
+  email: "",
+  church_ministry: "",
+  ministerial_call: "",
+  in_discipleship: null,
+  discipleship_under: "",
+  study_centre: "",
+  attended_last_year: null,
+  is_trulat_student: null,
+  trulat_set: "",
+  other_info: ""
+};
