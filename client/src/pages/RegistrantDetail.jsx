@@ -1,13 +1,16 @@
-// Detail view for a single registrant with Edit mode and Delete confirmation
-import { useState, useEffect } from "react";
+// Detail view for a single registrant with Photo upload, Edit mode, and Delete confirmation
+import { useState, useEffect, useRef } from "react";
 import { Link, useParams, useLocation, useNavigate } from "react-router-dom";
 import {
   adminFetch,
   updateRegistrant,
-  deleteRegistrant
+  deleteRegistrant,
+  uploadPhoto,
+  removePhoto
 } from "../lib/api.js";
 import { INITIAL_FORM_DATA } from "../lib/formDefaults.js";
 import { RegistrationForm } from "../components/RegistrationForm.jsx";
+import { compressImage } from "../lib/compressImage.js";
 
 // Display a dash when an optional text value is empty or null
 function displayText(value) {
@@ -75,6 +78,15 @@ export function RegistrantDetail() {
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
+  const [refreshCount, setRefreshCount] = useState(0);
+
+  // Profile photo upload and removal state
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState("");
+  const [imageLoadFailed, setImageLoadFailed] = useState(false);
+  const [showRemovePhotoConfirm, setShowRemovePhotoConfirm] = useState(false);
+  const [isRemovingPhoto, setIsRemovingPhoto] = useState(false);
+  const photoInputRef = useRef(null);
 
   // Edit mode state
   const [isEditing, setIsEditing] = useState(false);
@@ -101,6 +113,7 @@ export function RegistrantDetail() {
       async function fetchDetail() {
         setIsLoading(true);
         setErrorMessage("");
+        setImageLoadFailed(false);
 
         const result = await adminFetch(`/api/admin/registrants/${id}`);
         if (!isCurrent) return;
@@ -121,11 +134,84 @@ export function RegistrantDetail() {
         isCurrent = false;
       };
     },
-    [id]
+    [id, refreshCount]
   );
+
+  function handleTriggerPhotoPicker() {
+    if (isUploadingPhoto || isRemovingPhoto) return;
+    setPhotoError("");
+    setStatusMessage("");
+    if (photoInputRef.current) {
+      photoInputRef.current.click();
+    }
+  }
+
+  async function handlePhotoSelected(event) {
+    const file = event.target.files && event.target.files[0];
+    // Reset input value so selecting the same file again still triggers onChange
+    event.target.value = "";
+
+    if (!file) return;
+
+    setPhotoError("");
+    setStatusMessage("");
+    setIsUploadingPhoto(true);
+
+    // Compress profile picture so longest edge is at most 1000px
+    const compressed = await compressImage(file, 1000);
+    if (!compressed.ok) {
+      setIsUploadingPhoto(false);
+      setPhotoError(compressed.message);
+      return;
+    }
+
+    const result = await uploadPhoto(id, compressed.blob);
+    setIsUploadingPhoto(false);
+
+    if (!result.ok) {
+      setPhotoError(result.message);
+      return;
+    }
+
+    setStatusMessage(result.message);
+    // Re-fetch registrant so we get a fresh 1-hour signed photo_url
+    setRefreshCount(refreshCount + 1);
+  }
+
+  function handleOpenRemovePhotoDialog() {
+    setPhotoError("");
+    setStatusMessage("");
+    setShowRemovePhotoConfirm(true);
+  }
+
+  function handleCloseRemovePhotoDialog() {
+    if (isRemovingPhoto) return;
+    setShowRemovePhotoConfirm(false);
+  }
+
+  async function handleConfirmRemovePhoto() {
+    if (isRemovingPhoto) return;
+
+    setIsRemovingPhoto(true);
+    setPhotoError("");
+    setStatusMessage("");
+
+    const result = await removePhoto(id);
+    setIsRemovingPhoto(false);
+    setShowRemovePhotoConfirm(false);
+
+    if (!result.ok) {
+      setPhotoError(result.message);
+      return;
+    }
+
+    setStatusMessage(result.message);
+    setRefreshCount(refreshCount + 1);
+  }
 
   function handleEnterEditMode() {
     setStatusMessage("");
+    setPhotoError("");
     setHasUnsavedEdits(false);
     setShowDiscardConfirm(false);
     setIsEditing(true);
@@ -157,7 +243,15 @@ export function RegistrantDetail() {
     setIsSaving(false);
 
     if (result.ok) {
-      setRegistrant(result.registrant);
+      // Keep the current signed photo_url if PATCH returned the raw row without photo_url
+      const existingPhotoUrl = registrant ? registrant.photo_url : null;
+      setRegistrant({
+        ...result.registrant,
+        photo_url:
+          result.registrant.photo_url !== undefined
+            ? result.registrant.photo_url
+            : existingPhotoUrl
+      });
       setHasUnsavedEdits(false);
       setShowDiscardConfirm(false);
       setIsEditing(false);
@@ -210,6 +304,10 @@ export function RegistrantDetail() {
         .join(" ")
     : "";
 
+  const hasValidPhoto = Boolean(
+    registrant && registrant.photo_url && !imageLoadFailed
+  );
+
   return (
     <div className="glass admin-card-wide">
       <div className="admin-header-row">
@@ -261,16 +359,74 @@ export function RegistrantDetail() {
 
       {!isLoading && !errorMessage && registrant && (
         <>
-          {/* Hero Header with Circular Avatar Placeholder and Meeting Code */}
+          {/* Hero Header with Circular Photo (or Initials Fallback) and Photo Controls */}
           <div className="detail-hero">
-            <div className="avatar-circle" aria-hidden="true">
-              {getInitials(registrant)}
-            </div>
-            <div>
+            {hasValidPhoto ? (
+              <img
+                src={registrant.photo_url}
+                alt={fullName}
+                className="avatar-photo"
+                onError={function handleAvatarImageError() {
+                  setImageLoadFailed(true);
+                }}
+              />
+            ) : (
+              <div className="avatar-circle" aria-hidden="true">
+                {getInitials(registrant)}
+              </div>
+            )}
+
+            <div className="detail-hero-info">
               <p className="detail-code">{registrant.meeting_code}</p>
               <h2 className="detail-name">{fullName}</h2>
+
+              {!isEditing && (
+                <div className="photo-actions-row">
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    style={{ display: "none" }}
+                    onChange={handlePhotoSelected}
+                  />
+
+                  <button
+                    type="button"
+                    className="btn-secondary btn-small"
+                    onClick={handleTriggerPhotoPicker}
+                    disabled={isUploadingPhoto || isRemovingPhoto}
+                  >
+                    {isUploadingPhoto
+                      ? "Uploading..."
+                      : registrant.profile_picture_url
+                        ? "Change photo"
+                        : "Add photo"}
+                  </button>
+
+                  {registrant.profile_picture_url && (
+                    <button
+                      type="button"
+                      className="btn-danger btn-small"
+                      onClick={handleOpenRemovePhotoDialog}
+                      disabled={isUploadingPhoto || isRemovingPhoto}
+                    >
+                      Remove photo
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
+
+          {photoError && (
+            <div
+              className="server-error-box"
+              role="alert"
+              style={{ marginBottom: "16px" }}
+            >
+              {photoError}
+            </div>
+          )}
 
           {isEditing ? (
             <>
@@ -486,7 +642,44 @@ export function RegistrantDetail() {
         </>
       )}
 
-      {/* Delete Confirmation Modal Dialog */}
+      {/* Remove Profile Photo Confirmation Modal */}
+      {showRemovePhotoConfirm && registrant && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="remove-photo-title"
+        >
+          <div className="glass modal-card">
+            <h3 id="remove-photo-title" className="admin-title">
+              Remove Profile Photo
+            </h3>
+            <p className="admin-subtitle" style={{ marginTop: "8px" }}>
+              Remove {fullName}&apos;s profile photo?
+            </p>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={handleCloseRemovePhotoDialog}
+                disabled={isRemovingPhoto}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                onClick={handleConfirmRemovePhoto}
+                disabled={isRemovingPhoto}
+              >
+                {isRemovingPhoto ? "Removing..." : "Remove photo"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Registrant Confirmation Modal Dialog */}
       {showDeleteConfirm && registrant && (
         <div
           className="modal-backdrop"

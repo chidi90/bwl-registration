@@ -8,6 +8,40 @@ const API_BASE_URL = (
 ).replace(/\/+$/, "");
 
 const REQUEST_TIMEOUT_MS = 20000;
+const UPLOAD_TIMEOUT_MS = 30000;
+
+// Fetch public settings (only flier_url) without authentication
+export async function fetchPublicSettings() {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(function abortSettingsRequest() {
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/settings/public`, {
+      method: "GET",
+      signal: controller.signal
+    });
+
+    clearTimeout(timeoutId);
+
+    const data = await response.json().catch(function ignoreJsonError() {
+      return {};
+    });
+
+    if (!response.ok || !data.ok) {
+      return { ok: false, flier_url: "" };
+    }
+
+    return {
+      ok: true,
+      flier_url: typeof data.flier_url === "string" ? data.flier_url : ""
+    };
+  } catch {
+    clearTimeout(timeoutId);
+    return { ok: false, flier_url: "" };
+  }
+}
 
 // Submit a public registration to POST /api/register
 export async function registerPerson(formData) {
@@ -84,10 +118,13 @@ export async function adminFetch(path, options = {}) {
     };
   }
 
+  const timeoutMs =
+    typeof options.timeoutMs === "number" ? options.timeoutMs : REQUEST_TIMEOUT_MS;
+
   const controller = new AbortController();
   const timeoutId = setTimeout(function abortAdminRequest() {
     controller.abort();
-  }, REQUEST_TIMEOUT_MS);
+  }, timeoutMs);
 
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -95,6 +132,7 @@ export async function adminFetch(path, options = {}) {
   };
 
   let body = options.body;
+  // Do NOT set Content-Type manually for FormData so the browser sets the multipart boundary
   if (body && typeof body === "object" && !(body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(body);
@@ -215,5 +253,91 @@ export async function createRegistrantAsAdmin(formData) {
   return {
     ok: true,
     meeting_code: result.data.meeting_code
+  };
+}
+
+// Upload or replace the public meeting flier via PUT /api/admin/flier
+export async function uploadFlier(file) {
+  const formData = new FormData();
+  formData.append("image", file, "flier.jpg");
+
+  const result = await adminFetch("/api/admin/flier", {
+    method: "PUT",
+    body: formData,
+    timeoutMs: UPLOAD_TIMEOUT_MS
+  });
+
+  if (!result.ok) {
+    return {
+      ok: false,
+      message: result.message
+    };
+  }
+
+  return {
+    ok: true,
+    flier_url: result.data.flier_url
+  };
+}
+
+// Remove the current meeting flier via DELETE /api/admin/flier
+export async function removeFlier() {
+  const result = await adminFetch("/api/admin/flier", {
+    method: "DELETE"
+  });
+
+  if (!result.ok) {
+    return {
+      ok: false,
+      message: result.message
+    };
+  }
+
+  return {
+    ok: true,
+    message: result.data.message || "Flier removed."
+  };
+}
+
+// Upload or replace a registrant's private profile picture via PUT /api/admin/registrants/:id/photo
+export async function uploadPhoto(id, file) {
+  const formData = new FormData();
+  formData.append("image", file, "photo.jpg");
+
+  const result = await adminFetch(`/api/admin/registrants/${id}/photo`, {
+    method: "PUT",
+    body: formData,
+    timeoutMs: UPLOAD_TIMEOUT_MS
+  });
+
+  if (!result.ok) {
+    return {
+      ok: false,
+      message: result.message
+    };
+  }
+
+  return {
+    ok: true,
+    message: result.data.message || "Profile photo updated."
+  };
+}
+
+// Remove a registrant's profile picture via DELETE /api/admin/registrants/:id/photo
+export async function removePhoto(id) {
+  const result = await adminFetch(`/api/admin/registrants/${id}/photo`, {
+    method: "DELETE"
+  });
+
+  if (!result.ok) {
+    return {
+      ok: false,
+      message: result.message
+    };
+  }
+
+  return {
+    ok: true,
+    message: result.data.message || "Photo removed."
   };
 }

@@ -239,10 +239,23 @@ export function AdminDashboard() {
 
         <div className="action-button-group">
           <Link
+            to="/admin/flier"
+            className="btn-secondary btn-small"
+            style={{
+              textDecoration: "none",
+              display: "inline-flex",
+              alignItems: "center"
+            }}
+          >
+            Meeting flier
+          </Link>
+
+          <Link
             to="/admin/register"
             className="btn-primary btn-small"
             style={{
               width: "auto",
+              marginTop: 0,
               textDecoration: "none",
               display: "inline-flex",
               alignItems: "center"

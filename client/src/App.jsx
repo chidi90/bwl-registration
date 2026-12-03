@@ -1,4 +1,5 @@
 // Top-level application routes sharing the blue glassmorphism shell
+import { useState, useEffect } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import { Background } from "./components/Background.jsx";
 import { Header } from "./components/Header.jsx";
@@ -8,14 +9,37 @@ import { Register } from "./pages/Register.jsx";
 import { AdminLogin } from "./pages/AdminLogin.jsx";
 import { AdminDashboard } from "./pages/AdminDashboard.jsx";
 import { AdminRegister } from "./pages/AdminRegister.jsx";
+import { AdminFlier } from "./pages/AdminFlier.jsx";
 import { RegistrantDetail } from "./pages/RegistrantDetail.jsx";
 import { ProtectedRoute } from "./components/ProtectedRoute.jsx";
+import { fetchPublicSettings } from "./lib/api.js";
 
-// Public registration layout with flier space and footer link
+// Public registration layout that silently fetches the public flier URL on load
 function PublicRegistrationPage() {
+  const [flierUrl, setFlierUrl] = useState("");
+
+  useEffect(function loadPublicFlier() {
+    let isCurrent = true;
+
+    async function getFlier() {
+      const result = await fetchPublicSettings();
+      if (!isCurrent) return;
+
+      if (result.ok && result.flier_url) {
+        setFlierUrl(result.flier_url);
+      }
+    }
+
+    getFlier();
+
+    return function cleanup() {
+      isCurrent = false;
+    };
+  }, []);
+
   return (
     <>
-      <FlierSpace />
+      <FlierSpace imageUrl={flierUrl} />
       <main className="glass form-card">
         <Register />
       </main>
@@ -48,6 +72,14 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <AdminRegister />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/flier"
+            element={
+              <ProtectedRoute>
+                <AdminFlier />
               </ProtectedRoute>
             }
           />
