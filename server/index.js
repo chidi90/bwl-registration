@@ -7,6 +7,7 @@ import { sendError } from "./lib/errors.js";
 import { notFoundHandler, globalErrorHandler } from "./middleware/errorHandler.js";
 import registerRouter from "./routes/register.js";
 import adminRouter from "./routes/admin.js";
+import settingsRouter from "./routes/settings.js";
 
 const PORT = process.env.PORT || 5000;
 const RAW_CLIENT_URL = process.env.CLIENT_URL;
@@ -75,6 +76,7 @@ async function handleDatabaseHealthCheck(req, res) {
 app.get("/api/health", handleHealthCheck);
 app.get("/api/health/db", handleDatabaseHealthCheck);
 app.use("/api/register", registerRouter);
+app.use("/api/settings", settingsRouter);
 app.use("/api/admin", adminRouter);
 
 // Register 404 and global error handlers AFTER all valid routes

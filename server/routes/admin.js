@@ -3,6 +3,12 @@ import express from "express";
 import { checkAdmin } from "../middleware/checkAdmin.js";
 import { supabase } from "../lib/supabase.js";
 import { sendError } from "../lib/errors.js";
+import { validateRegistration } from "../lib/validateRegistration.js";
+import {
+  uploadFlierMiddleware,
+  uploadPhotoMiddleware,
+  validateUploadedImage
+} from "../lib/imageUpload.js";
 
 const router = express.Router();
 
@@ -14,7 +20,7 @@ const ALLOWED_SORTS = ["surname_asc", "surname_desc", "code_asc", "newest"];
 const ALLOWED_GENDERS = ["Male", "Female"];
 const FIXED_PAGE_SIZE = 20;
 
-// Pattern to verify standard UUID v4/v1-v5 strings before querying Postgres
+// Pattern to verify standard UUID strings before querying Postgres
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -31,6 +37,81 @@ function sanitizeSearchTerm(rawSearch) {
     .trim();
 }
 
+// Extract the storage file path inside the "fliers" bucket from a saved public URL
+function extractFlierPathFromUrl(publicUrl) {
+  if (!publicUrl || typeof publicUrl !== "string") {
+    return null;
+  }
+
+  const marker = "/storage/v1/object/public/fliers/";
+  const index = publicUrl.indexOf(marker);
+  if (index === -1) {
+    return null;
+  }
+
+  const rawPath = publicUrl.slice(index + marker.length).split("?")[0];
+  return decodeURIComponent(rawPath) || null;
+}
+
+// Safely remove a file from a Supabase Storage bucket without crashing if cleanup fails
+async function deleteStorageFileSafely(bucketName, filePath) {
+  if (!filePath) {
+    return;
+  }
+
+  try {
+    const { error } = await supabase.storage
+      .from(bucketName)
+      .remove([filePath]);
+
+    if (error) {
+      console.error(
+        `Storage cleanup failed in "${bucketName}" for "${filePath}":`,
+        error.message
+      );
+    }
+  } catch (err) {
+    console.error(
+      `Unexpected storage cleanup error in "${bucketName}" for "${filePath}":`,
+      err
+    );
+  }
+}
+
+// Check settings and auto-mark a new registrant present when enabled
+async function markInitialAttendanceIfEnabled(registrantId) {
+  try {
+    const { data: rows, error: settingsError } = await supabase
+      .from("settings")
+      .select("key, value")
+      .in("key", ["current_year", "auto_mark_present"]);
+
+    if (settingsError || !rows) {
+      return;
+    }
+
+    const settings = {};
+    for (const row of rows) {
+      settings[row.key] = row.value;
+    }
+
+    if (settings.auto_mark_present !== "true") {
+      return;
+    }
+
+    const year = Number.parseInt(settings.current_year, 10);
+    if (Number.isNaN(year)) {
+      return;
+    }
+
+    await supabase
+      .from("attendance")
+      .insert({ registrant_id: registrantId, year });
+  } catch (err) {
+    console.error("Unexpected error in markInitialAttendanceIfEnabled:", err);
+  }
+}
+
 // Return the verified admin's email address to confirm active admin access
 function handleGetAdminMe(req, res) {
   return res.json({
@@ -39,27 +120,22 @@ function handleGetAdminMe(req, res) {
   });
 }
 
-// List registrants with server-side pagination, sorting, gender filter, and search
+// GET /api/admin/registrants - List registrants with pagination, sorting, and search
 async function handleListRegistrants(req, res) {
   try {
-    // Parse page number safely (always an integer >= 1; ignore client pageSize)
     const parsedPage = Number.parseInt(req.query.page, 10);
     const page = Number.isInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
     const pageSize = FIXED_PAGE_SIZE;
 
-    // Whitelist sort parameter, falling back to surname_asc
     const rawSort = typeof req.query.sort === "string" ? req.query.sort.trim() : "";
     const sort = ALLOWED_SORTS.includes(rawSort) ? rawSort : "surname_asc";
 
-    // Whitelist gender filter (ignore anything other than Male or Female)
     const rawGender =
       typeof req.query.gender === "string" ? req.query.gender.trim() : "";
     const gender = ALLOWED_GENDERS.includes(rawGender) ? rawGender : "";
 
-    // Clean search term to prevent filter syntax injection and wildcard abuse
     const cleanSearch = sanitizeSearchTerm(req.query.search);
 
-    // Start query selecting ONLY list columns and requesting exact total count
     let query = supabase
       .from("registrants")
       .select(
@@ -67,12 +143,10 @@ async function handleListRegistrants(req, res) {
         { count: "exact" }
       );
 
-    // Apply optional gender filter
     if (gender) {
       query = query.eq("gender", gender);
     }
 
-    // Apply case-insensitive search across name fields and meeting code
     if (cleanSearch) {
       const pattern = `%${cleanSearch}%`;
       query = query.or(
@@ -80,7 +154,6 @@ async function handleListRegistrants(req, res) {
       );
     }
 
-    // Apply whitelisted sort ordering
     if (sort === "surname_desc") {
       query = query
         .order("surname", { ascending: false })
@@ -95,7 +168,6 @@ async function handleListRegistrants(req, res) {
         .order("first_name", { ascending: true });
     }
 
-    // Slice the exact 20-row window for the requested page
     const from = (page - 1) * pageSize;
     const to = from + pageSize - 1;
     query = query.range(from, to);
@@ -128,12 +200,69 @@ async function handleListRegistrants(req, res) {
   }
 }
 
-// Fetch all columns for a single registrant by UUID
+// POST /api/admin/registrants - Register a new person from the admin portal
+async function handleCreateRegistrant(req, res) {
+  try {
+    const { error: validationError, data: cleanData } = validateRegistration(
+      req.body
+    );
+    if (validationError) {
+      return sendError(res, 400, validationError.message, validationError.field);
+    }
+
+    const { data: registrant, error: insertError } = await supabase
+      .from("registrants")
+      .insert(cleanData)
+      .select("id, meeting_code")
+      .single();
+
+    if (insertError) {
+      if (insertError.code === "23505") {
+        return sendError(
+          res,
+          409,
+          "This person is already registered with the same names and age range."
+        );
+      }
+
+      if (insertError.code === "23514") {
+        return sendError(
+          res,
+          400,
+          "One or more selected values are invalid. Please review your details and try again."
+        );
+      }
+
+      console.error("Admin registrant insert failed:", insertError);
+      return sendError(
+        res,
+        500,
+        "Something went wrong on our side. Please try again."
+      );
+    }
+
+    await markInitialAttendanceIfEnabled(registrant.id);
+
+    return res.status(201).json({
+      ok: true,
+      meeting_code: registrant.meeting_code,
+      message: "Registration successful!"
+    });
+  } catch (err) {
+    console.error("Unexpected error in POST /api/admin/registrants:", err);
+    return sendError(
+      res,
+      500,
+      "Something went wrong on our side. Please try again."
+    );
+  }
+}
+
+// GET /api/admin/registrants/:id - Fetch registrant details + temporary signed photo URL
 async function handleGetRegistrantById(req, res) {
   try {
     const { id } = req.params;
 
-    // Validate UUID format BEFORE hitting Postgres so malformed IDs fail cleanly with 400
     if (!id || !UUID_PATTERN.test(id)) {
       return sendError(res, 400, "That registrant link is not valid.");
     }
@@ -161,9 +290,33 @@ async function handleGetRegistrantById(req, res) {
       );
     }
 
+    // Generate a 1-hour signed URL if a private profile photo path exists
+    let photoUrl = null;
+    if (data.profile_picture_url) {
+      try {
+        const { data: signedData, error: signError } = await supabase.storage
+          .from("profile-pictures")
+          .createSignedUrl(data.profile_picture_url, 3600);
+
+        if (signError) {
+          console.error(
+            "Failed to sign profile picture URL:",
+            signError.message
+          );
+        } else if (signedData && signedData.signedUrl) {
+          photoUrl = signedData.signedUrl;
+        }
+      } catch (signErr) {
+        console.error("Unexpected error signing profile picture URL:", signErr);
+      }
+    }
+
     return res.json({
       ok: true,
-      registrant: data
+      registrant: {
+        ...data,
+        photo_url: photoUrl
+      }
     });
   } catch (err) {
     console.error("Unexpected error in GET /api/admin/registrants/:id:", err);
@@ -175,8 +328,440 @@ async function handleGetRegistrantById(req, res) {
   }
 }
 
+// PATCH /api/admin/registrants/:id - Update registrant fields (never touches profile_picture_url)
+async function handleUpdateRegistrant(req, res) {
+  try {
+    const { id } = req.params;
+
+    if (!id || !UUID_PATTERN.test(id)) {
+      return sendError(res, 400, "That registrant link is not valid.");
+    }
+
+    // Strip any forbidden fields so a client cannot overwrite id, meeting_code, or profile_picture_url
+    const safeBody = { ...(req.body || {}) };
+    delete safeBody.id;
+    delete safeBody.meeting_code;
+    delete safeBody.created_at;
+    delete safeBody.profile_picture_url;
+
+    const { error: validationError, data: cleanData } =
+      validateRegistration(safeBody);
+    if (validationError) {
+      return sendError(res, 400, validationError.message, validationError.field);
+    }
+
+    // Explicitly ensure profile_picture_url is never included in the database update
+    delete cleanData.profile_picture_url;
+
+    const { data: updated, error: updateError } = await supabase
+      .from("registrants")
+      .update(cleanData)
+      .eq("id", id)
+      .select("*")
+      .maybeSingle();
+
+    if (updateError) {
+      if (updateError.code === "23505") {
+        return sendError(
+          res,
+          409,
+          "Another registrant already has those exact names and age range."
+        );
+      }
+
+      console.error("Failed to update registrant:", updateError);
+      return sendError(
+        res,
+        500,
+        "Something went wrong on our side. Please try again."
+      );
+    }
+
+    if (!updated) {
+      return sendError(
+        res,
+        404,
+        "We could not find that registrant. They may have been removed."
+      );
+    }
+
+    return res.json({
+      ok: true,
+      registrant: updated
+    });
+  } catch (err) {
+    console.error("Unexpected error in PATCH /api/admin/registrants/:id:", err);
+    return sendError(
+      res,
+      500,
+      "Something went wrong on our side. Please try again."
+    );
+  }
+}
+
+// DELETE /api/admin/registrants/:id - Delete registrant and clean up their storage photo
+async function handleDeleteRegistrant(req, res) {
+  try {
+    const { id } = req.params;
+
+    if (!id || !UUID_PATTERN.test(id)) {
+      return sendError(res, 400, "That registrant link is not valid.");
+    }
+
+    // Fetch photo path before deleting the database row
+    const { data: existing, error: fetchError } = await supabase
+      .from("registrants")
+      .select("id, profile_picture_url")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (fetchError) {
+      console.error("Failed to check registrant before delete:", fetchError);
+      return sendError(
+        res,
+        500,
+        "Something went wrong on our side. Please try again."
+      );
+    }
+
+    if (!existing) {
+      return sendError(
+        res,
+        404,
+        "We could not find that registrant. They may already be deleted."
+      );
+    }
+
+    const { error: deleteError } = await supabase
+      .from("registrants")
+      .delete()
+      .eq("id", id);
+
+    if (deleteError) {
+      console.error("Failed to delete registrant:", deleteError);
+      return sendError(
+        res,
+        500,
+        "Something went wrong on our side. Please try again."
+      );
+    }
+
+    // Remove the registrant's profile picture from storage if one existed (log-only on failure)
+    if (existing.profile_picture_url) {
+      await deleteStorageFileSafely(
+        "profile-pictures",
+        existing.profile_picture_url
+      );
+    }
+
+    return res.json({
+      ok: true,
+      message: "Registrant deleted."
+    });
+  } catch (err) {
+    console.error("Unexpected error in DELETE /api/admin/registrants/:id:", err);
+    return sendError(
+      res,
+      500,
+      "Something went wrong on our side. Please try again."
+    );
+  }
+}
+
+// PUT /api/admin/flier - Validate, upload new flier with timestamp name, save URL, remove old file
+async function handleUploadFlier(req, res, next) {
+  try {
+    const { ext, contentType } = validateUploadedImage(req.file);
+
+    // Read previous flier_url so we can clean up the old storage file afterward
+    const { data: oldSetting } = await supabase
+      .from("settings")
+      .select("value")
+      .eq("key", "flier_url")
+      .maybeSingle();
+
+    const oldFilePath = extractFlierPathFromUrl(oldSetting?.value);
+
+    // Generate a unique timestamped filename so browsers never show a cached flier
+    const newFileName = `flier-${Date.now()}.${ext}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from("fliers")
+      .upload(newFileName, req.file.buffer, {
+        contentType,
+        upsert: false
+      });
+
+    if (uploadError) {
+      console.error("Failed to upload flier to Supabase Storage:", uploadError);
+      return sendError(
+        res,
+        500,
+        "We could not upload the flier right now. Please try again."
+      );
+    }
+
+    const { data: publicUrlData } = supabase.storage
+      .from("fliers")
+      .getPublicUrl(newFileName);
+
+    const newFlierUrl = publicUrlData.publicUrl;
+
+    // Save the new flier URL in the settings table
+    const { error: saveError } = await supabase
+      .from("settings")
+      .upsert(
+        { key: "flier_url", value: newFlierUrl },
+        { onConflict: "key" }
+      );
+
+    if (saveError) {
+      console.error("Failed to save flier_url in settings:", saveError);
+      // Roll back the newly uploaded file so it does not become orphaned
+      await deleteStorageFileSafely("fliers", newFileName);
+      return sendError(
+        res,
+        500,
+        "We could not save the new flier. Please try again."
+      );
+    }
+
+    // Delete the previous flier file from the bucket if one existed
+    if (oldFilePath && oldFilePath !== newFileName) {
+      await deleteStorageFileSafely("fliers", oldFilePath);
+    }
+
+    return res.json({
+      ok: true,
+      flier_url: newFlierUrl
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+// DELETE /api/admin/flier - Delete flier file from bucket and clear flier_url
+async function handleRemoveFlier(req, res) {
+  try {
+    const { data: oldSetting, error: readError } = await supabase
+      .from("settings")
+      .select("value")
+      .eq("key", "flier_url")
+      .maybeSingle();
+
+    if (readError) {
+      console.error("Failed to read current flier_url:", readError);
+      return sendError(
+        res,
+        500,
+        "Something went wrong on our side. Please try again."
+      );
+    }
+
+    const oldFilePath = extractFlierPathFromUrl(oldSetting?.value);
+
+    const { error: updateError } = await supabase
+      .from("settings")
+      .upsert({ key: "flier_url", value: "" }, { onConflict: "key" });
+
+    if (updateError) {
+      console.error("Failed to clear flier_url in settings:", updateError);
+      return sendError(
+        res,
+        500,
+        "We could not remove the flier right now. Please try again."
+      );
+    }
+
+    if (oldFilePath) {
+      await deleteStorageFileSafely("fliers", oldFilePath);
+    }
+
+    return res.json({
+      ok: true,
+      message: "Flier removed."
+    });
+  } catch (err) {
+    console.error("Unexpected error in DELETE /api/admin/flier:", err);
+    return sendError(
+      res,
+      500,
+      "Something went wrong on our side. Please try again."
+    );
+  }
+}
+
+// PUT /api/admin/registrants/:id/photo - Upload private profile photo and save storage path
+async function handleUploadRegistrantPhoto(req, res, next) {
+  try {
+    const { id } = req.params;
+
+    if (!id || !UUID_PATTERN.test(id)) {
+      return sendError(res, 400, "That registrant link is not valid.");
+    }
+
+    const { ext, contentType } = validateUploadedImage(req.file);
+
+    // Confirm the registrant exists before uploading
+    const { data: registrant, error: fetchError } = await supabase
+      .from("registrants")
+      .select("id, profile_picture_url")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (fetchError) {
+      console.error("Failed to verify registrant for photo upload:", fetchError);
+      return sendError(
+        res,
+        500,
+        "Something went wrong on our side. Please try again."
+      );
+    }
+
+    if (!registrant) {
+      return sendError(
+        res,
+        404,
+        "We could not find that registrant. They may have been removed."
+      );
+    }
+
+    const oldPhotoPath = registrant.profile_picture_url;
+    const newPhotoPath = `${id}/${Date.now()}.${ext}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from("profile-pictures")
+      .upload(newPhotoPath, req.file.buffer, {
+        contentType,
+        upsert: false
+      });
+
+    if (uploadError) {
+      console.error("Failed to upload profile photo:", uploadError);
+      return sendError(
+        res,
+        500,
+        "We could not upload the photo right now. Please try again."
+      );
+    }
+
+    // Save the storage PATH (not a URL) in registrants.profile_picture_url
+    const { error: updateError } = await supabase
+      .from("registrants")
+      .update({ profile_picture_url: newPhotoPath })
+      .eq("id", id);
+
+    if (updateError) {
+      console.error("Failed to save profile_picture_url path:", updateError);
+      await deleteStorageFileSafely("profile-pictures", newPhotoPath);
+      return sendError(
+        res,
+        500,
+        "We could not save the profile photo. Please try again."
+      );
+    }
+
+    // Delete the previous photo file if there was one
+    if (oldPhotoPath && oldPhotoPath !== newPhotoPath) {
+      await deleteStorageFileSafely("profile-pictures", oldPhotoPath);
+    }
+
+    return res.json({
+      ok: true,
+      message: "Profile photo updated."
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+// DELETE /api/admin/registrants/:id/photo - Remove profile photo file and clear DB column
+async function handleRemoveRegistrantPhoto(req, res) {
+  try {
+    const { id } = req.params;
+
+    if (!id || !UUID_PATTERN.test(id)) {
+      return sendError(res, 400, "That registrant link is not valid.");
+    }
+
+    const { data: registrant, error: fetchError } = await supabase
+      .from("registrants")
+      .select("id, profile_picture_url")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (fetchError) {
+      console.error("Failed to fetch registrant for photo removal:", fetchError);
+      return sendError(
+        res,
+        500,
+        "Something went wrong on our side. Please try again."
+      );
+    }
+
+    if (!registrant) {
+      return sendError(
+        res,
+        404,
+        "We could not find that registrant. They may have been removed."
+      );
+    }
+
+    const oldPhotoPath = registrant.profile_picture_url;
+
+    const { error: updateError } = await supabase
+      .from("registrants")
+      .update({ profile_picture_url: null })
+      .eq("id", id);
+
+    if (updateError) {
+      console.error("Failed to clear profile_picture_url:", updateError);
+      return sendError(
+        res,
+        500,
+        "We could not remove the photo right now. Please try again."
+      );
+    }
+
+    if (oldPhotoPath) {
+      await deleteStorageFileSafely("profile-pictures", oldPhotoPath);
+    }
+
+    return res.json({
+      ok: true,
+      message: "Photo removed."
+    });
+  } catch (err) {
+    console.error(
+      "Unexpected error in DELETE /api/admin/registrants/:id/photo:",
+      err
+    );
+    return sendError(
+      res,
+      500,
+      "Something went wrong on our side. Please try again."
+    );
+  }
+}
+
+// Register all admin routes
 router.get("/me", handleGetAdminMe);
 router.get("/registrants", handleListRegistrants);
+router.post("/registrants", handleCreateRegistrant);
 router.get("/registrants/:id", handleGetRegistrantById);
+router.patch("/registrants/:id", handleUpdateRegistrant);
+router.delete("/registrants/:id", handleDeleteRegistrant);
+
+// Flier routes
+router.put("/flier", uploadFlierMiddleware, handleUploadFlier);
+router.delete("/flier", handleRemoveFlier);
+
+// Profile picture routes
+router.put(
+  "/registrants/:id/photo",
+  uploadPhotoMiddleware,
+  handleUploadRegistrantPhoto
+);
+router.delete("/registrants/:id/photo", handleRemoveRegistrantPhoto);
 
 export default router;
