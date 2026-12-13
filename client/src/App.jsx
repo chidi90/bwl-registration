@@ -1,5 +1,4 @@
 // Top-level application routes sharing the blue glassmorphism shell
-import { useState, useEffect } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import { Background } from "./components/Background.jsx";
 import { Header } from "./components/Header.jsx";
@@ -12,31 +11,10 @@ import { AdminRegister } from "./pages/AdminRegister.jsx";
 import { AdminFlier } from "./pages/AdminFlier.jsx";
 import { RegistrantDetail } from "./pages/RegistrantDetail.jsx";
 import { ProtectedRoute } from "./components/ProtectedRoute.jsx";
-import { fetchPublicSettings } from "./lib/api.js";
+import { usePublicSettings } from "./lib/usePublicSettings.js";
 
-// Public registration layout that silently fetches the public flier URL on load
-function PublicRegistrationPage() {
-  const [flierUrl, setFlierUrl] = useState("");
-
-  useEffect(function loadPublicFlier() {
-    let isCurrent = true;
-
-    async function getFlier() {
-      const result = await fetchPublicSettings();
-      if (!isCurrent) return;
-
-      if (result.ok && result.flier_url) {
-        setFlierUrl(result.flier_url);
-      }
-    }
-
-    getFlier();
-
-    return function cleanup() {
-      isCurrent = false;
-    };
-  }, []);
-
+// Public registration layout sharing one public settings fetch for flier and header
+function PublicRegistrationPage({ flierUrl }) {
   return (
     <>
       <FlierSpace imageUrl={flierUrl} />
@@ -49,15 +27,20 @@ function PublicRegistrationPage() {
 }
 
 export default function App() {
+  const { flier_url, meeting_title, theme_text } = usePublicSettings();
+
   return (
     <>
       <Background />
 
       <div className="page-shell">
-        <Header />
+        <Header meeting_title={meeting_title} theme_text={theme_text} />
 
         <Routes>
-          <Route path="/" element={<PublicRegistrationPage />} />
+          <Route
+            path="/"
+            element={<PublicRegistrationPage flierUrl={flier_url} />}
+          />
           <Route path="/admin/login" element={<AdminLogin />} />
           <Route
             path="/admin"

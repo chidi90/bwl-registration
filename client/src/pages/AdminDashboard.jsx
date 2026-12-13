@@ -247,7 +247,7 @@ export function AdminDashboard() {
               alignItems: "center"
             }}
           >
-            Meeting flier
+            Page Settings
           </Link>
 
           <Link

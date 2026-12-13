@@ -10,7 +10,7 @@ const API_BASE_URL = (
 const REQUEST_TIMEOUT_MS = 20000;
 const UPLOAD_TIMEOUT_MS = 30000;
 
-// Fetch public settings (only flier_url) without authentication
+// Fetch public settings (flier_url, meeting_title, theme_text) without authentication
 export async function fetchPublicSettings() {
   const controller = new AbortController();
   const timeoutId = setTimeout(function abortSettingsRequest() {
@@ -30,19 +30,31 @@ export async function fetchPublicSettings() {
     });
 
     if (!response.ok || !data.ok) {
-      return { ok: false, flier_url: "" };
+      return {
+        ok: false,
+        flier_url: "",
+        meeting_title: "",
+        theme_text: ""
+      };
     }
 
     return {
       ok: true,
-      flier_url: typeof data.flier_url === "string" ? data.flier_url : ""
+      flier_url: typeof data.flier_url === "string" ? data.flier_url : "",
+      meeting_title:
+        typeof data.meeting_title === "string" ? data.meeting_title : "",
+      theme_text: typeof data.theme_text === "string" ? data.theme_text : ""
     };
   } catch {
     clearTimeout(timeoutId);
-    return { ok: false, flier_url: "" };
+    return {
+      ok: false,
+      flier_url: "",
+      meeting_title: "",
+      theme_text: ""
+    };
   }
 }
-
 // Submit a public registration to POST /api/register
 export async function registerPerson(formData) {
   const controller = new AbortController();
@@ -339,5 +351,30 @@ export async function removePhoto(id) {
   return {
     ok: true,
     message: result.data.message || "Photo removed."
+  };
+}
+
+// Update meeting_title and theme_text via PUT /api/admin/settings
+export async function updateSettings(formData) {
+  const result = await adminFetch("/api/admin/settings", {
+    method: "PUT",
+    body: formData
+  });
+
+  if (!result.ok) {
+    const failure = {
+      ok: false,
+      message: result.message
+    };
+    if (result.field) {
+      failure.field = result.field;
+    }
+    return failure;
+  }
+
+  return {
+    ok: true,
+    meeting_title: result.data.meeting_title,
+    theme_text: result.data.theme_text
   };
 }
