@@ -18,7 +18,7 @@ export function Header({ meeting_title, theme_text }) {
 
   return (
     <header className="glass site-header">
-      <p className="church-name">Believers&apos; World Leadership</p>
+      <p className="church-name">JESUS OUR POSSESSION MISSION INT'L</p>
       <h1 className="page-title">{displayTitle}</h1>
       <p className="theme-line">Theme: {displayTheme}</p>
     </header>
