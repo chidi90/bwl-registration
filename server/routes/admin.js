@@ -9,6 +9,7 @@ import {
   uploadPhotoMiddleware,
   validateUploadedImage
 } from "../lib/imageUpload.js";
+import { validateSettings } from "../lib/validateSettings.js";
 
 const router = express.Router();
 
@@ -763,5 +764,56 @@ router.put(
   handleUploadRegistrantPhoto
 );
 router.delete("/registrants/:id/photo", handleRemoveRegistrantPhoto);
+
+// PUT /api/admin/settings - Update whitelisted meeting_title and theme_text rows
+async function handleUpdateSettings(req, res) {
+  try {
+    const { error: validationError, data: cleanData } = validateSettings(
+      req.body
+    );
+
+    if (validationError) {
+      return sendError(
+        res,
+        400,
+        validationError.message,
+        validationError.field
+      );
+    }
+
+    const rowsToUpsert = [
+      { key: "meeting_title", value: cleanData.meeting_title },
+      { key: "theme_text", value: cleanData.theme_text }
+    ];
+
+    const { error: upsertError } = await supabase
+      .from("settings")
+      .upsert(rowsToUpsert, { onConflict: "key" });
+
+    if (upsertError) {
+      console.error("Failed to upsert page text settings:", upsertError);
+      return sendError(
+        res,
+        500,
+        "Something went wrong on our side. Please try again."
+      );
+    }
+
+    return res.json({
+      ok: true,
+      meeting_title: cleanData.meeting_title,
+      theme_text: cleanData.theme_text
+    });
+  } catch (err) {
+    console.error("Unexpected error in PUT /api/admin/settings:", err);
+    return sendError(
+      res,
+      500,
+      "Something went wrong on our side. Please try again."
+    );
+  }
+}
+
+router.put("/settings", handleUpdateSettings);
 
 export default router;
