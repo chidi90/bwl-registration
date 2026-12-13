@@ -89,4 +89,10 @@ function handleServerStart() {
   console.log(`Allowed CORS origins: ${allowedOrigins.join(", ")}`);
 }
 
+if (process.env.NODE_ENV !== "production") {
+  app.listen(PORT, handleServerStart);
+}
+
+export default app;
+
 app.listen(PORT, handleServerStart);
